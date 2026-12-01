@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Fixed
+
+- MCP bundle activation now materializes nested entrypoint directories and
+  hoisted workspace dependencies recursively. Source-registry packages such as
+  `elementeer/elementeer-mcp` therefore retain their compiled runtime and can
+  pass the version, help, import and MCP protocol probes after `cap install`.
+
 ## [1.1.10] - 2026-11-18
 
 ### Changed

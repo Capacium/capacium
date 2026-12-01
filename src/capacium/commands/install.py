@@ -1230,11 +1230,21 @@ def install_capability(
                 source_type=SourceType.VERIFIED_LOCAL_CACHE,
                 entrypoints=entrypoints_raw,
             )
+            from ..adapters.mcp_config_patcher import McpConfigPatcher
+
+            runtime_source_dir = McpConfigPatcher.resolve_entrypoint_dir(package_dir)
+            workspace_dependencies = package_dir / "node_modules"
+            dependency_dir = (
+                str(workspace_dependencies)
+                if runtime_source_dir != package_dir and workspace_dependencies.is_dir()
+                else None
+            )
             build_and_activate(
                 unit, source_lock,
                 probe_timeout=10.0,
                 json_output=json_output,
-                source_dir=str(package_dir) if package_dir else None,
+                source_dir=str(runtime_source_dir),
+                dependency_dir=dependency_dir,
             )
         except Exception as exc:
             # Build/activation failure does not roll back the install;

@@ -1496,6 +1496,35 @@ class TestCriterion7RealisticFixtures:
 
     # ── SkillWeave ──────────────────────────────────────────────────
 
+    def test_generation_materializes_nested_runtime_and_hoisted_dependencies(
+        self, temp_home
+    ):
+        """Nested runtime files and hoisted dependencies survive activation."""
+        unit, source_lock, source_dir = _make_source_fixture(
+            temp_home, "publisher", "nested-mcp", "1.0.0"
+        )
+        source_path = Path(source_dir)
+        nested = source_path / "dist" / "tools"
+        nested.mkdir(parents=True)
+        (nested / "runtime.js").write_text("export const ready = true;\n")
+
+        dependencies = temp_home / "workspace-node-modules"
+        dependency_package = dependencies / "example-dependency"
+        dependency_package.mkdir(parents=True)
+        (dependency_package / "index.js").write_text("module.exports = true;\n")
+
+        result = build_and_activate(
+            unit,
+            source_lock,
+            source_dir=source_dir,
+            dependency_dir=str(dependencies),
+        )
+
+        assert result.activated
+        generation = temp_home / ".capacium" / "generations" / result.generation_digest
+        assert (generation / "dist" / "tools" / "runtime.js").is_file()
+        assert (generation / "node_modules" / "example-dependency" / "index.js").is_file()
+
     def test_skillweave_activate_warm_with_probes(self, temp_home):
         """SkillWeave activation through build_and_activate with probes."""
         owner, name = "skillweave", "skillweave"
