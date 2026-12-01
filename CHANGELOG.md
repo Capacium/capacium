@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [1.1.11] - 2026-12-01
+
 ### Fixed
 
 - MCP bundle activation now materializes nested entrypoint directories and
