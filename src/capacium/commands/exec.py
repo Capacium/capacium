@@ -926,6 +926,7 @@ def build_and_activate(
     probe_timeout: float = 10.0,
     json_output: bool = False,
     source_dir: Optional[str] = None,
+    dependency_dir: Optional[str] = None,
 ) -> ActivationResult:
     """Build a generation and atomically activate it.
 
@@ -934,8 +935,10 @@ def build_and_activate(
     in the persistent store, runs pre-activation probes and switches the
     active pointer atomically.
 
-    If *source_dir* is given, its files are copied into the generation
-    directory before the entrypoint wrappers are created.
+    If *source_dir* is given, its complete runtime tree is copied into the
+    generation directory.  *dependency_dir* may point at a workspace-level
+    dependency tree (for example a hoisted ``node_modules`` directory) that
+    must be materialized beside the runtime entrypoint.
 
     A failed probe leaves the previous generation active.  The generation
     directory is placed under ``~/.capacium/generations/<digest>``.
@@ -945,14 +948,26 @@ def build_and_activate(
 
     gen_dir = Path(build_result.build_dir)
 
-    # Copy source files into the generation directory
+    # Copy the complete runtime tree into the generation directory.  The old
+    # file-only copy silently dropped nested entrypoints such as ``dist/``.
     if source_dir and os.path.isdir(source_dir):
         import shutil
         for item in os.listdir(source_dir):
             src = os.path.join(source_dir, item)
             dst = gen_dir / item
-            if os.path.isfile(src) and not dst.exists():
+            if os.path.isdir(src):
+                shutil.copytree(src, dst, dirs_exist_ok=True, symlinks=True)
+            elif os.path.isfile(src) and not dst.exists():
                 shutil.copy2(src, dst)
+
+    if dependency_dir and os.path.isdir(dependency_dir):
+        import shutil
+        shutil.copytree(
+            dependency_dir,
+            gen_dir / "node_modules",
+            dirs_exist_ok=True,
+            symlinks=True,
+        )
 
     # Register the generation in the persistent store so cap exec
     # and cap status can resolve it across process invocations.
