@@ -118,10 +118,15 @@ jobs:
       # supplies the destinations, the release block and release.assets. A
       # config copy kept here would drift from the layover's release block.
       - name: Install the release entry point
+        # bash on every leg: the Windows default shell is PowerShell, which
+        # does not read a trailing backslash as a line continuation
+        # (v1.1.11, run 47325859871: "Directory '\\' is not installable").
+        shell: bash
         run: |
           python3 -m pip install \
             https://github.com/LangeVC/ops-engine/releases/download/v3.8.0/ops_engine-3.8.0-py3-none-any.whl
       - name: Attach the binaries
+        shell: bash
         # --destination github:Capacium/capacium publishes to the GitHub
         # destination alone: the run neither reads nor contacts Forgejo, and
         # creates the release if it is absent. GH_MIRROR_TOKEN is the
