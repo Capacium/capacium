@@ -4,6 +4,17 @@ on:
   push:
     tags:
       - "v*"
+  # A manual run completes an existing tag: v1.1.11 shipped before this
+  # workflow could attach to GitHub, and no new tag is cut for a pipeline
+  # fix. The tag is required so a manual run always names the release it
+  # fills. When it is absent (a pushed tag) every step falls back to
+  # github.ref_name, so checkout, build and attach still read one ref.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build and attach (e.g. v1.1.11)"
+        required: true
+        type: string
 
 # ── Recorded decision: Windows binary ships regardless of the test gate ─────
 #
@@ -29,12 +40,19 @@ jobs:
     if: ${{ github.server_url == 'https://github.com' }}
     name: Build on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    # The built-in token on the GitHub runner creates the release when it is
+    # absent and attaches to it. No repository or organisation secret, and
+    # nothing that needs the Forgejo destination.
+    permissions:
+      contents: write
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref_name }}
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -97,20 +115,33 @@ jobs:
       - name: Install the release entry point
         run: |
           python3 -m pip install \
-            https://github.com/LangeVC/ops-engine/releases/download/v3.7.4/ops_engine-3.7.4-py3-none-any.whl
+            https://github.com/LangeVC/ops-engine/releases/download/v3.8.0/ops_engine-3.8.0-py3-none-any.whl
       - name: Attach the binaries
+        # --destination github:Capacium/capacium publishes to the GitHub
+        # destination alone: the run neither reads nor contacts Forgejo, and
+        # creates the release if it is absent. GH_MIRROR_TOKEN is the
+        # credential variable the destination declares; the runner's built-in
+        # token stands in for it, so no new secret is needed.
+        env:
+          GH_MIRROR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ops-engine-release-attach \
-            --repo capacium/capacium --tag "$GITHUB_REF_NAME" \
+            --repo capacium/capacium \
+            --tag "${{ github.event.inputs.tag || github.ref_name }}" \
+            --destination github:Capacium/capacium \
             --artifacts release-assets --repo-dir .
 
   nfpm:
     name: Build .deb/.rpm packages (nfpm)
     runs-on: ubuntu-latest
     needs: build
+    permissions:
+      contents: write
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref_name }}
 
       - name: Download PyInstaller binary
         uses: actions/download-artifact@v4
@@ -129,8 +160,14 @@ jobs:
       - name: Build .deb and .rpm
         env:
           RELEASE_TAG: ${{ github.ref_name }}
+          # Same tag expression as checkout and both attach steps: a manual
+          # run packages the existing tag it names, a pushed tag falls back to
+          # the ref. The script falls back to RELEASE_TAG so it also runs
+          # standalone.
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
-          VERSION="${RELEASE_TAG#v}"
+          VERSION="${TAG:-$RELEASE_TAG}"
+          VERSION="${VERSION#v}"
           export VERSION
           mkdir -p dist release
           cp cap-Linux-X64/cap dist/capacium
@@ -143,9 +180,14 @@ jobs:
       - name: Install the release entry point
         run: |
           python3 -m pip install \
-            https://github.com/LangeVC/ops-engine/releases/download/v3.7.4/ops_engine-3.7.4-py3-none-any.whl
+            https://github.com/LangeVC/ops-engine/releases/download/v3.8.0/ops_engine-3.8.0-py3-none-any.whl
       - name: Attach the packages
+        # Same GitHub-only destination and built-in token as the build job.
+        env:
+          GH_MIRROR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ops-engine-release-attach \
-            --repo capacium/capacium --tag "$GITHUB_REF_NAME" \
+            --repo capacium/capacium \
+            --tag "${{ github.event.inputs.tag || github.ref_name }}" \
+            --destination github:Capacium/capacium \
             --artifacts release --repo-dir .
