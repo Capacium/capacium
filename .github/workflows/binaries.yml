@@ -46,6 +46,11 @@ jobs:
     permissions:
       contents: write
     strategy:
+      # Each leg attaches its own archive and then checks the whole release
+      # manifest, so a leg that finishes before the others reports the pieces
+      # still on their way as missing. With fail-fast that red leg cancelled
+      # the remaining legs before they attached (v1.1.11, run 47314448804).
+      fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
 
