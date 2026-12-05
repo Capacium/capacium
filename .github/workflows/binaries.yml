@@ -145,6 +145,12 @@ jobs:
     name: Build .deb/.rpm packages (nfpm)
     runs-on: ubuntu-latest
     needs: build
+    # Run after the build legs even when one of them ends red. A leg goes red
+    # after its upload when the release manifest is not yet satisfied (old tag,
+    # channel without an entry), which used to skip this job. A leg that built
+    # nothing leaves no cap-Linux-X64 artifact, so the download step still
+    # fails closed. A cancelled run does not package.
+    if: ${{ !cancelled() }}
     permissions:
       contents: write
 
