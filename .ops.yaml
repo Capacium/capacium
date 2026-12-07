@@ -54,6 +54,14 @@ destinations:
 # runners for), so a piece that is still on its way is pending inside the
 # deadline and red only after it, never red at once.
 #
+# `release.forgejo_assets: pull` arms the REA-017 pull (owner decision D1: the
+# release files live on both forges). When a GitHub-produced piece is written to
+# the GitHub destination, the engine downloads it from GitHub with the GitHub
+# destination's own credential, checks its SHA-256 against the digest GitHub
+# reports, uploads it to the Forgejo destination and re-downloads it from
+# Forgejo to check the bytes again. That is why every piece below names both
+# destinations: GitHub as the producer, Forgejo as the pulled copy.
+#
 # The two types the manifest accepts are release-object assets,
 # `github_release_tarball` and `github_release_zip`; the file extension is not
 # part of the type, so the wheel and checksums.txt are declared as tarballs by
@@ -62,33 +70,37 @@ destinations:
 # `release.manifest.assets`: they are built and attached, not declared here.
 release:
   enabled: true
+  # Owner decision D1 (2026-12-07): artifacts live on both forges. `pull` is
+  # the only value that arms the pull; the loader accepts `off` (default) or
+  # `pull` and refuses anything else by name.
+  forgejo_assets: pull
   manifest:
     deadline_minutes: 60
     assets:
       - type: github_release_tarball
         name: cap-Linux-X64.tar.gz
         producer: github
-        destinations: ["github:Capacium/capacium"]
+        destinations: ["github:Capacium/capacium", "forgejo:capacium/capacium"]
       - type: github_release_tarball
         name: cap-macOS-ARM64.tar.gz
         producer: github
-        destinations: ["github:Capacium/capacium"]
+        destinations: ["github:Capacium/capacium", "forgejo:capacium/capacium"]
       - type: github_release_zip
         name: cap-Windows-X64.zip
         producer: github
-        destinations: ["github:Capacium/capacium"]
+        destinations: ["github:Capacium/capacium", "forgejo:capacium/capacium"]
       - type: github_release_tarball
         name: capacium-<version>-py3-none-any.whl
         producer: github
-        destinations: ["github:Capacium/capacium"]
+        destinations: ["github:Capacium/capacium", "forgejo:capacium/capacium"]
       - type: github_release_tarball
         name: capacium-<version>.tar.gz
         producer: github
-        destinations: ["github:Capacium/capacium"]
+        destinations: ["github:Capacium/capacium", "forgejo:capacium/capacium"]
       - type: github_release_tarball
         name: checksums.txt
         producer: github
-        destinations: ["github:Capacium/capacium"]
+        destinations: ["github:Capacium/capacium", "forgejo:capacium/capacium"]
     channels:
       - channel: pypi
         name: capacium
