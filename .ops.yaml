@@ -70,6 +70,12 @@ destinations:
 # `release.manifest.assets`: they are built and attached, not declared here.
 release:
   enabled: true
+  # The release title form, declared as repository data so both the Forgejo
+  # layover and the GitHub attach entry point render the identical name
+  # "Capacium vX.Y.Z" from one value (P36-021). Without it the engine falls
+  # back to DEFAULT_NAME_TEMPLATE "{repo_name} {tag_name}", which renders the
+  # lowercase "capacium vX.Y.Z" that v1.1.11 carries on GitHub.
+  name_template: "Capacium {tag_name}"
   # Owner decision D1 (2026-12-07): artifacts live on both forges. `pull` is
   # the only value that arms the pull; the loader accepts `off` (default) or
   # `pull` and refuses anything else by name.
