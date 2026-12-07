@@ -207,3 +207,183 @@ jobs:
             --tag "${{ github.event.inputs.tag || github.ref_name }}" \
             --destination github:Capacium/capacium \
             --artifacts release --repo-dir .
+
+  # ── checksums.txt: one file listing every file the release publishes ───────
+  #
+  # Defect (v1.1.11): release.yml generated checksums.txt from the wheel and
+  # sdist alone (asset created 2026-12-01T22:32:30Z), before the binaries
+  # (2026-12-04/05) and the .deb/.rpm (2026-12-05) were attached, so it listed
+  # two of the eight published files. The engine never overwrites a differing
+  # asset, so the fix cannot be a rewrite of that file: checksums.txt has to be
+  # derived from the files the release actually carries, after every leg that
+  # attaches a file has finished.
+  #
+  # This job runs once the binary legs (build) and the .deb/.rpm legs (nfpm)
+  # have finished — a red or skipped leg still lets it run (needs + the
+  # !cancelled() guard), so it reads the release's final asset set rather than
+  # a build's own partial list. It downloads every published file except
+  # checksums.txt and writes their SHA-256, then a second step proves the
+  # listing is complete before the file is attached. It fails closed: with no
+  # file besides checksums.txt it writes and attaches nothing, and if a listed
+  # digest disagrees with the release it stops. A checksums.txt that omits a
+  # published file therefore cannot be produced — the failure is loud, and the
+  # engine would refuse to attach a differing checksums.txt anyway.
+  checksums:
+    name: checksums.txt over every published file
+    runs-on: ubuntu-latest
+    needs: [build, nfpm]
+    # Same hybrid-mirror guard as the build legs; and run after a red leg so
+    # the listing is the release's final state, not the first leg's.
+    if: ${{ !cancelled() && github.server_url == 'https://github.com' }}
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref_name }}
+
+      - name: Install the release entry point
+        shell: bash
+        run: |
+          python3 -m pip install \
+            https://github.com/LangeVC/ops-engine/releases/download/v3.8.0/ops_engine-3.8.0-py3-none-any.whl
+
+      # The listing comes from the release, not from this job's build: that is
+      # what lets one checksums.txt cover the wheel and sdist the release
+      # workflow attached as well as the archives and .deb/.rpm this one did.
+      - name: Generate checksums.txt from every published file
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          CHECKSUMS_DIR: checksums-upload
+        run: |
+          python3 - <<'PYGEN'
+          import hashlib, json, os, sys, urllib.parse, urllib.request
+
+          tag = os.environ["RELEASE_TAG"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          token = os.environ["GH_TOKEN"]
+          api = os.environ.get("RELEASE_API_BASE", "https://api.github.com").rstrip("/")
+          out = os.environ.get("CHECKSUMS_DIR", "checksums-upload")
+
+          def api_get(url):
+              req = urllib.request.Request(url)
+              req.add_header("Authorization", "Bearer " + token)
+              req.add_header("Accept", "application/vnd.github+json")
+              req.add_header("X-GitHub-Api-Version", "2022-11-28")
+              return urllib.request.urlopen(req, timeout=60)
+
+          # The destination is public (.ops.yaml visibility: public), and an
+          # asset download redirects to object storage, so fetch the bytes
+          # without the token: a bearer header follows the redirect to a host
+          # that does not accept it.
+          def download(url):
+              return urllib.request.urlopen(url, timeout=600)
+
+          url = f"{api}/repos/{repo}/releases/tags/{urllib.parse.quote(tag)}"
+          with api_get(url) as resp:
+              release = json.loads(resp.read().decode())
+
+          assets = [a for a in release.get("assets", []) if a.get("name") != "checksums.txt"]
+          if not assets:
+              print("ChecksumError: the release carries no file besides checksums.txt; "
+                    "nothing to checksum and nothing is written", file=sys.stderr)
+              sys.exit(2)
+
+          lines = []
+          for asset in sorted(assets, key=lambda a: a["name"]):
+              digest = hashlib.sha256()
+              with download(asset["browser_download_url"]) as resp:
+                  for chunk in iter(lambda: resp.read(1 << 20), b""):
+                      digest.update(chunk)
+              lines.append(f"{digest.hexdigest()}  {asset['name']}")
+
+          os.makedirs(out, exist_ok=True)
+          with open(os.path.join(out, "checksums.txt"), "w", encoding="utf-8") as fh:
+              fh.write("\n".join(lines) + "\n")
+          print(f"wrote checksums.txt over {len(lines)} published file(s)")
+          PYGEN
+
+      # RED-or-green gate for criterion 1: the same comparison that fails
+      # against v1.1.11 (checksums.txt listed 2 of the 8 published files) and
+      # passes on the generated listing. RELEASEFILES_JSON and CHECKSUMS_FILE
+      # are test hooks so the check can be run offline against a captured
+      # asset list without contacting a forge; unset in CI it reads the live
+      # release and the file generated above.
+      - name: Verify checksums.txt lists every published file
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          python3 - <<'PYCHECK'
+          import json, os, sys, urllib.parse, urllib.request
+
+          tag = os.environ["RELEASE_TAG"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          token = os.environ["GH_TOKEN"]
+          api = os.environ.get("RELEASE_API_BASE", "https://api.github.com").rstrip("/")
+
+          fixture = os.environ.get("RELEASEFILES_JSON")
+          if fixture:
+              with open(fixture, encoding="utf-8") as fh:
+                  release = json.load(fh)
+          else:
+              url = f"{api}/repos/{repo}/releases/tags/{urllib.parse.quote(tag)}"
+              req = urllib.request.Request(url)
+              req.add_header("Authorization", "Bearer " + token)
+              req.add_header("Accept", "application/vnd.github+json")
+              req.add_header("X-GitHub-Api-Version", "2022-11-28")
+              with urllib.request.urlopen(req, timeout=60) as resp:
+                  release = json.loads(resp.read().decode())
+
+          assets = {
+              a["name"]: (a.get("digest") or "")
+              for a in release.get("assets", [])
+              if a.get("name")
+          }
+          expected = {name for name in assets if name != "checksums.txt"}
+
+          listing = os.environ.get("CHECKSUMS_FILE", "checksums-upload/checksums.txt")
+          listed = {}
+          with open(listing, encoding="utf-8") as fh:
+              for line in fh:
+                  parts = line.split()
+                  if len(parts) >= 2:
+                      listed[parts[1]] = parts[0]
+
+          missing = sorted(expected - set(listed))
+          if missing:
+              print(f"ChecksumError: checksums.txt omits {len(missing)} published "
+                    f"file(s): " + ", ".join(missing), file=sys.stderr)
+              sys.exit(1)
+
+          for name in sorted(expected):
+              digest = assets[name]
+              if digest.startswith("sha256:") and listed[name] != digest[len("sha256:"):]:
+                  print(f"ChecksumError: {name} digest in checksums.txt differs from "
+                        "the release", file=sys.stderr)
+                  sys.exit(1)
+
+          print(f"checksums.txt lists every published file except itself "
+                f"({len(expected)} file(s)); no omission and no digest mismatch")
+          PYCHECK
+
+      - name: Attach checksums.txt
+        shell: bash
+        # Same GitHub-only destination and built-in token as the other legs;
+        # the engine uploads the one missing name and converges the rest, so a
+        # checksums.txt already attached with another digest fails by name
+        # instead of silently replacing a published file.
+        env:
+          GH_MIRROR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ops-engine-release-attach \
+            --repo capacium/capacium \
+            --tag "${{ github.event.inputs.tag || github.ref_name }}" \
+            --destination github:Capacium/capacium \
+            --artifacts checksums-upload --repo-dir .
