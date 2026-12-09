@@ -10,11 +10,11 @@
 # is pushed until all three hold.
 #
 # Two entry points:
-#   1. push event  -> exact-ref: force-push ONLY the triggering ref.
+#   1. push event  -> exact-ref: push ONLY the triggering ref.
 #      This is the default, per-event copy. It never prunes, so it never
 #      deletes the GitHub default branch or GitHub-managed refs.
 #   2. workflow_dispatch -> STATE SYNC (no `ref`) or targeted exact-ref (with
-#      `ref`). No `ref` means: clone --mirror the canonical source and force-push
+#      `ref`). No `ref` means: clone --mirror the canonical source and push
 #      ALL refs. The clone IS the health gate: if Forgejo cannot be read the step
 #      fails and NO ref is touched. A `ref` narrows the run to a single
 #      break-glass re-push of exactly that ref. Deletion propagation is a
@@ -342,13 +342,76 @@ jobs:
       - name: Push triggering ref to GitHub mirror (exact-ref, event path)
         if: github.event_name == 'push'
         env:
+          MIRROR_BEFORE: ${{ github.event.before }}
           GH_MIRROR_TOKEN: ${{ secrets.GH_MIRROR_TOKEN }}
           GH_REPO: ${{ env.GH_REPO }}
           MIRROR_DECISION: ${{ needs.visibility-gate.outputs.decision }}
         run: |
+          # Overwrite rule: a mirror branch is replaced only if its tip is an
+          # ancestor of the new one, or is the previous source tip (under a lease).
+          # An existing tag is never moved. Everything else is refused and named.
+          mirror_push() { # <git dir> <remote> <previous source tip or ""> <ref>...
+            local dir="$1" remote="$2" before="$3" dest held ref new cur reason refused=0
+            local specs=() lease=()
+            shift 3
+            dest="${remote##*github.com/}"
+            dest="github:${dest%.git}"
+            if ! held="$(git ls-remote "$remote")"; then
+              echo "::error::mirror-refused ref=$* dest=${dest} reason=destination-unreadable nothing-pushed"
+              return 1
+            fi
+            for ref in "$@"; do
+              case "$ref" in
+                refs/heads/*) ;;
+                refs/tags/*)
+                  # checkout stores an annotated tag as a lightweight one: take the source object
+                  if [ "$dir" = . ]; then
+                    git fetch --quiet --no-tags origin "+${ref}:${ref}" || return 1
+                  fi
+                  ;;
+                *)
+                  echo "::error::mirror-refused ref=${ref} dest=${dest} reason=invalid-ref nothing-pushed"
+                  refused=1
+                  continue
+                  ;;
+              esac
+              if ! new="$(git -C "$dir" rev-parse --verify --quiet "$ref" ||
+                git -C "$dir" rev-parse --verify --quiet "refs/remotes/origin/${ref#refs/heads/}")"; then
+                echo "::error::mirror-refused ref=${ref} dest=${dest} reason=unknown-source-ref nothing-pushed"
+                refused=1
+                continue
+              fi
+              cur="$(awk -v r="$ref" '$2 == r { print $1 }' <<< "$held")"
+              reason=""
+              if [ -n "$cur" ] && [ "$cur" != "$new" ]; then
+                case "$ref" in
+                  refs/tags/*) reason=tag-exists ;;
+                  *)
+                    if ! git -C "$dir" merge-base --is-ancestor "$cur" "$new" 2>/dev/null; then
+                      if [ "$cur" = "$before" ]; then
+                        lease+=("--force-with-lease=${ref}:${cur}")
+                      else
+                        reason=not-fast-forward
+                      fi
+                    fi
+                    ;;
+                esac
+              fi
+              if [ -n "$reason" ]; then
+                echo "::error::mirror-refused ref=${ref} dest=${dest} sha=${new} mirror=${cur} reason=${reason} nothing-pushed"
+                refused=1
+              else
+                specs+=("${new}:${ref}")
+              fi
+            done
+            if [ "${#specs[@]}" -gt 0 ]; then
+              git -C "$dir" push ${lease[@]+"${lease[@]}"} "$remote" "${specs[@]}" || refused=1
+            fi
+            return "$refused"
+          }
           echo "Gate decision: ${MIRROR_DECISION} (OVERRIDE = recorded release)"
           remote="https://x-access-token:${GH_MIRROR_TOKEN}@github.com/${GH_REPO}.git"
-          git push --force "$remote" "+${GITHUB_REF}:${GITHUB_REF}"
+          mirror_push . "$remote" "${MIRROR_BEFORE:-}" "${GITHUB_REF}"
 
       - name: Dispatch — targeted exact-ref (break-glass) or full state sync
         if: github.event_name == 'workflow_dispatch'
@@ -360,6 +423,69 @@ jobs:
           REF: ${{ github.event.inputs.ref }}
           MIRROR_DECISION: ${{ needs.visibility-gate.outputs.decision }}
         run: |
+          # Overwrite rule: a mirror branch is replaced only if its tip is an
+          # ancestor of the new one, or is the previous source tip (under a lease).
+          # An existing tag is never moved. Everything else is refused and named.
+          mirror_push() { # <git dir> <remote> <previous source tip or ""> <ref>...
+            local dir="$1" remote="$2" before="$3" dest held ref new cur reason refused=0
+            local specs=() lease=()
+            shift 3
+            dest="${remote##*github.com/}"
+            dest="github:${dest%.git}"
+            if ! held="$(git ls-remote "$remote")"; then
+              echo "::error::mirror-refused ref=$* dest=${dest} reason=destination-unreadable nothing-pushed"
+              return 1
+            fi
+            for ref in "$@"; do
+              case "$ref" in
+                refs/heads/*) ;;
+                refs/tags/*)
+                  # checkout stores an annotated tag as a lightweight one: take the source object
+                  if [ "$dir" = . ]; then
+                    git fetch --quiet --no-tags origin "+${ref}:${ref}" || return 1
+                  fi
+                  ;;
+                *)
+                  echo "::error::mirror-refused ref=${ref} dest=${dest} reason=invalid-ref nothing-pushed"
+                  refused=1
+                  continue
+                  ;;
+              esac
+              if ! new="$(git -C "$dir" rev-parse --verify --quiet "$ref" ||
+                git -C "$dir" rev-parse --verify --quiet "refs/remotes/origin/${ref#refs/heads/}")"; then
+                echo "::error::mirror-refused ref=${ref} dest=${dest} reason=unknown-source-ref nothing-pushed"
+                refused=1
+                continue
+              fi
+              cur="$(awk -v r="$ref" '$2 == r { print $1 }' <<< "$held")"
+              reason=""
+              if [ -n "$cur" ] && [ "$cur" != "$new" ]; then
+                case "$ref" in
+                  refs/tags/*) reason=tag-exists ;;
+                  *)
+                    if ! git -C "$dir" merge-base --is-ancestor "$cur" "$new" 2>/dev/null; then
+                      if [ "$cur" = "$before" ]; then
+                        lease+=("--force-with-lease=${ref}:${cur}")
+                      else
+                        reason=not-fast-forward
+                      fi
+                    fi
+                    ;;
+                esac
+              fi
+              if [ -n "$reason" ]; then
+                echo "::error::mirror-refused ref=${ref} dest=${dest} sha=${new} mirror=${cur} reason=${reason} nothing-pushed"
+                refused=1
+              else
+                specs+=("${new}:${ref}")
+              fi
+            done
+            if [ "${#specs[@]}" -gt 0 ]; then
+              git -C "$dir" push ${lease[@]+"${lease[@]}"} "$remote" "${specs[@]}" || refused=1
+            fi
+            return "$refused"
+          }
+          refused_refs=0
           set -euo pipefail
           # LVC-214b: assemble the GitHub remote INSIDE the shell, where
           # ${GH_REPO}/${GH_MIRROR_TOKEN} resolve from the step env. An
@@ -373,7 +499,7 @@ jobs:
           # clone. An empty `ref` falls through to the full state sync below.
           if [ -n "${REF}" ]; then
             echo "Gate decision: ${MIRROR_DECISION} (OVERRIDE = recorded release)"
-            git push --force "$TARGET" "+${REF}:${REF}"
+            mirror_push . "$TARGET" "" "${REF}"
             exit 0
           fi
 
@@ -428,7 +554,7 @@ jobs:
             commit="$(git -C "$tmp/s.git" rev-parse "${_ref}^{commit}" 2>/dev/null || true)"
             if [ -z "${commit}" ]; then
               # Non-commit ref (tag on a blob/tree): no diff to gate, keep it.
-              push_specs+=("+${_ref}:${_ref}")
+              push_specs+=("${_ref}")
               continue
             fi
             base="$(git -C "$tmp/s.git" merge-base "refs/heads/${default_branch}" "${commit}" 2>/dev/null || true)"
@@ -454,7 +580,7 @@ jobs:
               printf '::warning::state-sync: EXCLUDING %s — blocked path(s):%s\n' "${_ref}" "${matches}"
               continue
             fi
-            push_specs+=("+${_ref}:${_ref}")
+            push_specs+=("${_ref}")
           done < <(git -C "$tmp/s.git" for-each-ref --format='%(refname)' refs/heads refs/tags)
 
           if [ "${blocked_count}" -gt 0 ]; then
@@ -465,7 +591,7 @@ jobs:
           # prune by default). The wildcard is gone by design: the explicit list
           # is what keeps a blocked ref out of the push.
           if [ "${#push_specs[@]}" -gt 0 ]; then
-            git -C "$tmp/s.git" push --force "$TARGET" "${push_specs[@]}"
+            mirror_push "$tmp/s.git" "$TARGET" "" "${push_specs[@]}" || refused_refs=1
           else
             echo "state-sync: no refs passed the gate; nothing pushed"
           fi
@@ -500,3 +626,4 @@ jobs:
             fi
           fi
           rm -rf "$tmp"
+          exit "$refused_refs"
