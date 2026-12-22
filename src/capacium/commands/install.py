@@ -12,7 +12,7 @@ from datetime import datetime
 from ..storage import StorageManager
 from ..registry import Registry
 from ..versioning import VersionManager
-from ..fingerprint import compute_fingerprint, compute_bundle_fingerprint, evidence_exclude_patterns
+from ..fingerprint import compute_fingerprint, compute_bundle_fingerprint, install_fingerprint_excludes
 from ..trust import IngestOutcome
 from ..manifest import Manifest, ManifestDeclarationError
 from ..models import Capability, ConflictResult, ConflictState, Kind
@@ -1012,7 +1012,7 @@ def install_capability(
 
         resolved_frameworks = successful_frameworks
 
-        _fingerprint_excludes = evidence_exclude_patterns(["node_modules"])
+        _fingerprint_excludes = install_fingerprint_excludes()
         if manifest.kind == "bundle":
             sub_fingerprints = _install_bundle_members(
                 manifest, owner, package_dir, registry, storage, no_lock, force=force,
@@ -1434,7 +1434,7 @@ def _install_single_sub_cap(
         )
         fingerprint = compute_bundle_fingerprint(sub_sub_fingerprints)
     else:
-        fingerprint = compute_fingerprint(package_dir, exclude_patterns=evidence_exclude_patterns(["node_modules"]))
+        fingerprint = compute_fingerprint(package_dir, exclude_patterns=install_fingerprint_excludes())
 
     dep_strings = []
     if source_manifest.dependencies:

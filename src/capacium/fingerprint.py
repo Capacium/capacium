@@ -40,6 +40,22 @@ def evidence_exclude_patterns(extra: Optional[List[str]] = None) -> List[str]:
     return patterns
 
 
+#: Vendored dependency trees. Installed capabilities may grow one after install
+#: (for example an npm package that runs ``npm install``), so it must not enter
+#: the install fingerprint that ``cap verify`` later recomputes.
+INSTALL_FINGERPRINT_EXTRA_EXCLUDES = ["node_modules"]
+
+
+def install_fingerprint_excludes() -> List[str]:
+    """Exclude list for the fingerprint stored at install time and recomputed
+    by ``cap verify`` / ``cap sign`` on the install path.
+
+    Install, verify and sign must all use this one list; if they diverge,
+    verify reports TAMPERED for an untouched install (BUG-016).
+    """
+    return evidence_exclude_patterns(INSTALL_FINGERPRINT_EXTRA_EXCLUDES)
+
+
 def compute_fingerprint(directory: Path, exclude_patterns: Optional[List[str]] = None) -> str:
     if exclude_patterns is None:
         exclude_patterns = FINGERPRINT_EXCLUDES
